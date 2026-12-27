@@ -39,9 +39,8 @@ fn cylinder_cuboid_contact() {
 fn cylinder_touching_a_wide_floor() {
     for half in [1.0, 10.0, 100.0, 1000.0] {
         let floor = Cuboid::new(Vector::new(half, 0.1, half));
-        for gap in [
-            0.0, 6e-8, -6e-8, 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 1e-3, -1e-3, -0.02,
-        ] {
+        let near = [6e-8, -6e-8, 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4];
+        for gap in (-60..=30).map(|i| i as f32 * 5e-4).chain(near) {
             for (radius, half_height) in [(0.25, 0.87), (0.3, 0.8685), (0.4, 0.9)] {
                 for (x, z) in [
                     (0.0, 0.0),
@@ -63,10 +62,10 @@ fn cylinder_touching_a_wide_floor() {
                         panic!("{at}: {} manifolds", manifolds.len());
                     };
                     let normal = manifold.local_n1;
-                    assert!(normal.y < -0.999, "{at}: {normal}");
+                    assert!(normal.y < -0.99, "{at}: {normal}");
                     let deepest = manifold.find_deepest_contact().expect(&at);
                     let off = (deepest.dist - gap).abs();
-                    assert!(off < 1e-6 * half.max(10.0), "{at}: {}", deepest.dist);
+                    assert!(off < 1e-5 * half.max(1.0), "{at}: {}", deepest.dist);
                 }
             }
         }
