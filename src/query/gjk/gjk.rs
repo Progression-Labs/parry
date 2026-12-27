@@ -660,8 +660,8 @@ where
     G2: ?Sized + SupportMap,
 {
     let ray = Ray::new(Vector::ZERO, dir);
-    let mut stalled = false;
-    let (time_of_impact, normal) = if border > 0.0 {
+    let mut stalled = None;
+    let hit = if border > 0.0 {
         let round_g1 = RoundShapeRef {
             inner_shape: g1,
             border_radius: border,
@@ -674,7 +674,7 @@ where
             Real::max_value(),
             simplex,
             &mut stalled,
-        )?
+        )
     } else {
         minkowski_ray_cast_inner(
             pos12,
@@ -684,15 +684,17 @@ where
             Real::max_value(),
             simplex,
             &mut stalled,
-        )?
+        )
     };
-    if stalled {
+    if let Some(reached) = stalled {
         // The ray cast stopped making progress short of the Minkowski difference (a flat face
         // of each shape nearly parallel to the ray: a cylinder's disc passing over a box's
-        // edge). Its time of impact is only a lower bound there, not a hit: go on from it by
-        // conservative advancement on the shapes' real distance.
-        return advance_from(pos12, g1, border, g2, dir, time_of_impact);
+        // edge). What it had reached is only a lower bound there, not a hit, and what it says
+        // from there on is made up, a miss too: go on from it by conservative advancement on the
+        // shapes' real distance.
+        return advance_from(pos12, g1, border, g2, dir, reached);
     }
+    let (time_of_impact, normal) = hit?;
     let witnesses = if !time_of_impact.is_zero() {
         result(simplex, simplex.dimension() == DIM)
     } else {
@@ -730,12 +732,18 @@ where
         return None;
     }
     let unit = dir / speed;
+    // How far the shapes are apart along `normal`, by their supports: nothing touches before that
+    // much is closed, whatever the closest points found say.
+    let apart_along = |at: &Pose, normal: Vector| {
+        -normal.dot(CsoPoint::from_shapes(at, g1, g2, normal).point) - border
+    };
     // As close as the ray cast's own convergence comes (its relative tolerance).
     let tolerance = <Real as ComplexField>::sqrt(eps_tol());
     // Within the border where it starts (a cast from inside its target distance): a hit at once.
     if let Some(contact) = query::details::contact_support_map_support_map(pos12, g1, g2, Real::MAX)
     {
-        if contact.dist - border <= tolerance {
+        let dist = (contact.dist - border).max(apart_along(pos12, contact.normal1));
+        if dist <= tolerance {
             return Some((0.0, contact.normal1, Vector::ZERO, Vector::ZERO));
         }
     }
@@ -754,7 +762,8 @@ where
             let normal = apart.unwrap_or(-unit);
             return Some((travel / speed, normal, Vector::ZERO, Vector::ZERO));
         };
-        let dist = contact.dist - border;
+        let apart_by = apart_along(&at, contact.normal1);
+        let dist = (contact.dist - border).max(apart_by);
         if dist <= tolerance {
             let normal = apart.unwrap_or_else(|| {
                 // Touching at the first query: ask again a little way back.
@@ -771,13 +780,19 @@ where
                 pos12.transform_point(contact.point2),
             ));
         }
-        if contact.normal1.dot(unit) >= -crate::math::DEFAULT_EPSILON {
+        let closes = -contact.normal1.dot(unit);
+        if apart_by > 0.0 && closes <= crate::math::DEFAULT_EPSILON {
             return None;
         }
         if dist > 10.0 * tolerance {
             apart = Some(contact.normal1);
         }
-        travel += dist;
+        // A slanted motion closes only its share of what is between them.
+        travel += if apart_by > 0.0 {
+            dist.max(apart_by / closes)
+        } else {
+            dist
+        };
     }
     None
 }
@@ -795,11 +810,11 @@ where
     G1: ?Sized + SupportMap,
     G2: ?Sized + SupportMap,
 {
-    minkowski_ray_cast_inner(pos12, g1, g2, ray, max_time_of_impact, simplex, &mut false)
+    minkowski_ray_cast_inner(pos12, g1, g2, ray, max_time_of_impact, simplex, &mut None)
 }
 
-// [`minkowski_ray_cast`], saying in `stalled` when the result is the lower bound the cast
-// stopped making progress at rather than a converged hit.
+// [`minkowski_ray_cast`], saying in `stalled` where the cast first stopped making progress, if it
+// did: the time of impact up to there is a lower bound, and the result no converged hit or miss.
 fn minkowski_ray_cast_inner<G1, G2>(
     pos12: &Pose,
     g1: &G1,
@@ -807,7 +822,7 @@ fn minkowski_ray_cast_inner<G1, G2>(
     ray: &Ray,
     max_time_of_impact: Real,
     simplex: &mut VoronoiSimplex,
-    stalled: &mut bool,
+    stalled: &mut Option<Real>,
 ) -> Option<(Real, Vector)>
 where
     G1: ?Sized + SupportMap,
@@ -854,6 +869,7 @@ where
         let support_point = if max_bound >= old_max_bound {
             // Upper bounds inconsistencies. Consider the projection as a valid support point.
             last_chance = true;
+            *stalled = stalled.or(Some(ltoi / ray_length));
             CsoPoint::single_point(proj + curr_ray.origin)
         } else {
             CsoPoint::from_shapes(pos12, g1, g2, dir)
@@ -861,7 +877,6 @@ where
 
         if last_chance && ltoi > 0.0 {
             // last_chance && ltoi > 0.0 && (support_point.point - curr_ray.origin).dot(ldir) >= 0.0 {
-            *stalled = true;
             return Some((ltoi / ray_length, ldir));
         }
 

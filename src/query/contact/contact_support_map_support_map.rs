@@ -109,28 +109,35 @@ where
         return found;
     }
 
-    let moved = 100.0 * rounding;
-    let mut best = (apart_along(normal), found);
-    for axis in 0..DIM * 2 {
-        let mut by = Vector::ZERO;
-        by.vset(axis / 2, if axis % 2 == 0 { moved } else { -moved });
-        let mut apart = *pos12;
-        apart.translation += by;
-        simplex.reset(CsoPoint::from_shapes(&apart, g1, g2, by / moved));
-        let reach = prediction + moved;
-        let there = match gjk::closest_points(&apart, g1, g2, reach, true, simplex) {
-            GJKResult::ClosestPoints(p1, p2, n) => Some((p1, p2, n)),
-            GJKResult::Intersection => EPA::new().closest_points(&apart, g1, g2, simplex),
-            _ => None,
-        };
-        if let Some((p1, p2, n)) = there {
-            let along = apart_along(n);
-            if along > best.0 {
-                best = (along, GJKResult::ClosestPoints(p1, p2 - by, n));
+    let mut best = (apart_along(normal), p1, p2, normal);
+    // The further apart, the truer the normal: far enough for most at first.
+    for moved in [100.0 * rounding, 1.0e3 * rounding, 1.0e4 * rounding] {
+        for axis in 0..DIM * 2 {
+            let mut by = Vector::ZERO;
+            by.vset(axis / 2, if axis % 2 == 0 { moved } else { -moved });
+            let mut apart = *pos12;
+            apart.translation += by;
+            simplex.reset(CsoPoint::from_shapes(&apart, g1, g2, by / moved));
+            let reach = prediction + moved;
+            let there = match gjk::closest_points(&apart, g1, g2, reach, true, simplex) {
+                GJKResult::ClosestPoints(p1, p2, n) => Some((p1, p2, n)),
+                GJKResult::Intersection => EPA::new().closest_points(&apart, g1, g2, simplex),
+                _ => None,
+            };
+            if let Some((p1, p2, n)) = there {
+                let along = apart_along(n);
+                if along > best.0 {
+                    best = (along, p1, p2 - by, n);
+                }
             }
         }
+        if best.0 >= -2.0 * rounding {
+            break;
+        }
     }
-    best.1
+    let (along, p1, p2, n) = best;
+    // The points were found with the shapes apart: as far from each other as those are here.
+    GJKResult::ClosestPoints(p1, p2 + n * (along - (p2 - p1).dot(n)), n)
 }
 
 #[cfg(all(test, feature = "dim2"))]

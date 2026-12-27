@@ -1,6 +1,6 @@
 use parry3d::math::{Pose, Vector};
 use parry3d::query::{self, ShapeCastOptions};
-use parry3d::shape::{Ball, Capsule, Cuboid, Cylinder, Shape};
+use parry3d::shape::{Ball, Capsule, Cuboid, Cylinder, Shape, Triangle};
 
 /// A cylinder standing upright and swept level over a box's top edge, its flat bottom a few
 /// millimetres to a few centimetres above the box's top, never touches it. The GJK ray cast
@@ -215,6 +215,73 @@ fn cylinder_cast_down_onto_a_floor_hits_it() {
     assert!(
         wrong.is_empty(),
         "{} of 12200 casts down onto the floor missed, hit off the vertical or past the skin, e.g. {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
+    );
+}
+
+/// A cylinder cast down, straight or slanted, onto a floor from metres to kilometres wide hits it
+/// where it is, with its normal, at its very middle too: there the ray cast stalled before it had
+/// got anywhere and made up a miss or a normal (a character standing in the middle of a 200 m
+/// floor had no ground).
+#[test]
+fn cylinder_cast_down_onto_a_wide_floor_hits_it() {
+    let mut wrong = vec![];
+    let mut cast = 0;
+    for half in [1.0f32, 10.0, 100.0, 1000.0] {
+        let [a, b, c] = [(-2.0, -1.0), (0.0, 2.0), (2.0, -1.0)]
+            .map(|(x, z)| Vector::new(x * half, 0.0, z * half));
+        let floors: [(&str, f32, Box<dyn Shape>); 2] = [
+            (
+                "box",
+                -0.5,
+                Box::new(Cuboid::new(Vector::new(half, 0.5, half))),
+            ),
+            ("triangle", 0.0, Box::new(Triangle::new(a, b, c))),
+        ];
+        for (name, down, floor) in &floors {
+            for (radius, half_height) in [(0.306, 0.8685), (0.3, 0.87), (0.25, 0.75)] {
+                let body = Cylinder::new(half_height, radius);
+                for off in [0.0, 1e-6, -1e-5, 1e-4, -1e-2, 0.3 * half] {
+                    for i in 1..=100 {
+                        // Every half a millimetre, and a hair off the skin a character rests at.
+                        let gap = match i % 5 {
+                            0 => 0.015 + (i as f32 - 50.0) * 2e-9,
+                            _ => i as f32 * 5e-4,
+                        };
+                        for dir in [Vector::new(0.0, -1.0, 0.0), Vector::new(0.6, -0.8, 0.0)] {
+                            let hit = query::cast_shapes(
+                                &Pose::translation(0.0, *down, 0.0),
+                                Vector::ZERO,
+                                floor.as_ref(),
+                                &Pose::translation(off, half_height + gap, off * 0.7),
+                                dir,
+                                &body,
+                                ShapeCastOptions {
+                                    max_time_of_impact: 0.1,
+                                    stop_at_penetration: false,
+                                    ..ShapeCastOptions::default()
+                                },
+                            )
+                            .unwrap();
+                            cast += 1;
+                            let there = hit.is_some_and(|h| {
+                                h.normal1.y > 0.99
+                                    && (h.time_of_impact * dir.y + gap).abs() < 1.2e-3 + 1e-6 * half
+                            });
+                            if !there {
+                                let hit = hit.map(|h| (h.time_of_impact, h.normal1));
+                                wrong.push(format!("{name} {half}, {off} off, {gap} up: {hit:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {cast}, e.g. {:#?}",
         wrong.len(),
         &wrong[..wrong.len().min(5)]
     );
